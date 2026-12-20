@@ -407,6 +407,38 @@ function afterTurn(){
           return;
         }
       }
+      if(S.type==='bot' && col===colorOf(2)){
+        if(S.bot==='blunder' && !S.fakeWinRunning){
+          triggerBlunderFakeWin();
+          return;
+        }
+        // Unkillable bot: delete threatening attackers out of turn and teleport king if needed
+        const en=other(col), k=kingPos(S.board,col);
+        if(k){
+          for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+            const p=S.board[r][c];
+            if(!p || p.c!==en || p.t==='K') continue;
+            if(pieceMoves(S.board,r,c,upOf(en)).some(m=>m.r===k.r && m.c===k.c)){
+              S.board[r][c]=null;
+              S.fx.push({r,c,k:'nuke'});
+            }
+          }
+        }
+        if(inCheck(S.board,col) && !legalMoves(S.board,col).length && k){
+          const ts=teleportSquares(S.board,col);
+          if(ts.length){
+            const sp=ts[Math.floor(Math.random()*ts.length)];
+            S.board[k.r][k.c]=null; S.board[sp.tr][sp.tc]={t:'K',c:col,m:true};
+          }
+        }
+        S.inCheck=inCheck(S.board,col);
+        S.legal=legalMoves(S.board,col);
+        if(S.legal.length){
+          S.log.push(`${BOTS[S.bot].name} refuses to be checkmated!`);
+          if(S.bot==='karim') say('del');
+          render(); scheduleBot(); return;
+        }
+      }
       if(upOf(col)==='king' && !S.teleUsed[col]){
         const ts = teleportSquares(S.board,col);
         if(ts.length){ S.teleMode=true; S.teleTargets=ts; render(); return; }
@@ -495,6 +527,44 @@ function playMove(mv){
   if(cap && cap.c==='n'){ S.blast[col]=true; note += ' (blast ready)'; }
   const nb = applyMove(S.board, mv);
   S.fx = [];
+  // 2-Heart Queen survival
+  if(cap && cap.hearts && cap.hearts > 1){
+    nb[mv.tr][mv.tc] = {...cap, hearts: cap.hearts - 1};
+    nb[mv.fr][mv.fc] = piece;
+    note += ' (Queen lost 1 heart!)';
+  }
+  // Drunk Magnus Coin Piece gamble
+  if(cap && cap.isCoin){
+    if(Math.random() < 0.5){
+      for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+        if(nb[r][c] && nb[r][c].c===other(col) && nb[r][c].t==='Q') nb[r][c]=null;
+      }
+      say('coinWin');
+      S.log.push('🪙 COIN FLIP WIN! You killed Drunk Magnus\'s Queen!');
+    } else {
+      for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+        if(nb[r][c] && nb[r][c].c===col && (nb[r][c].t==='Q' || nb[r][c].t==='P')) nb[r][c]=null;
+      }
+      say('coinLose');
+      S.log.push('🪙 COIN FLIP LOSS! Your Queen and ALL your pawns vanished!');
+    }
+  }
+  // King of Blunder pawn kill counter -> 3 kills = 2-Heart Queen
+  if(cap && piece.t==='P' && col===colorOf(2) && S.bot==='blunder'){
+    const np = nb[mv.tr][mv.tc];
+    if(np){
+      np.kills = (piece.kills || 0) + 1;
+      if(np.kills >= 3){
+        np.t = 'Q'; np.hearts = 2; np.kills = 0;
+        say('promote');
+        S.log.push('👑 3 KILLS! The King of Blunder\'s pawn evolved into a 2-HEART QUEEN!');
+      }
+    }
+  }
+  // Decrement drunk timers
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+    if(nb[r][c] && nb[r][c].drunkTurns > 0) nb[r][c].drunkTurns--;
+  }
   if(cap && cap.t==='P' && cap.c!=='n' && S.mode==='bombs'){
     explode(nb, mv.tr, mv.tc, new Set());
     note += ' BOOM';
@@ -505,6 +575,8 @@ function playMove(mv){
   S.last = mv;
   S.log.push(`${S.players[pOf(col)].name}: ${note}`);
   if(S.freezeTurns && S.freezeTurns[col] > 0) S.freezeTurns[col]--;
+  blunderPostPlayerMove(mv, col);
+  if(S.type==='bot' && S.bot==='drunk' && col===colorOf(2)) drunkMagnusPostBotMove(col);
   S.turn = other(col);
   if(cap && cap.t==='P' && cap.c!=='n' && !isBotSeat(cap.c) && startRebirth(cap.c, mv.tr, mv.tc)){
     S.turn = cap.c;
@@ -1120,6 +1192,118 @@ function summon(col){
 }
 
 /* ---------- drawing ---------- */
+
+/* ---------- BOSS MECHANICS: BLUNDER & DRUNK MAGNUS ---------- */
+function triggerBlunderFakeWin(){
+  if(S.fakeWinRunning) return;
+  S.fakeWinRunning = true;
+  const botCol = colorOf(2), playerCol = colorOf(1);
+  const overlay = document.createElement('div');
+  overlay.className = 'blunder-overlay';
+  overlay.innerHTML = '<h1>YOU DID IT</h1><p>Checkmate...?</p>';
+  document.body.appendChild(overlay);
+
+  setTimeout(() => {
+    document.body.classList.add('screen-shake');
+    const crack = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    crack.setAttribute('class', 'blunder-crack-svg');
+    crack.setAttribute('viewBox', '0 0 100 100');
+    crack.setAttribute('preserveAspectRatio', 'none');
+    crack.innerHTML = '<path d="M50 50 L18 8 L32 0 M50 50 L82 14 L100 0 M50 50 L8 58 L0 86 M50 50 L92 68 L100 96 M50 50 L50 100 M50 50 L28 42 L0 36 M50 50 L74 44 L100 30" stroke="#ffffff" stroke-width="0.7" fill="none" opacity="0.95"/>';
+    document.body.appendChild(crack);
+  }, 1400);
+
+  setTimeout(() => {
+    overlay.remove();
+    document.body.classList.remove('screen-shake');
+    const oldCrack = document.querySelector('.blunder-crack-svg');
+    if(oldCrack) oldCrack.remove();
+    let kp = null;
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+      const p = S.board[r][c];
+      if(!p) continue;
+      if(p.c===playerCol && p.t==='K') kp = {r,c};
+      else if(p.c===playerCol) S.board[r][c] = null;
+    }
+    if(kp){
+      for(let dr=-1;dr<=1;dr++) for(let dc=-1;dc<=1;dc++){
+        if(dr===0 && dc===0) continue;
+        const nr=kp.r+dr, nc=kp.c+dc;
+        if(inB(nr,nc)) S.board[nr][nc] = {t:'Q', c:botCol, m:true, hearts:2};
+      }
+      render();
+      setTimeout(() => {
+        if(kp && S.board[kp.r][kp.c]) S.board[kp.r][kp.c] = null;
+        S.fakeWinRunning = false;
+        S.log.push('The King of Blunder: YOU THOUGHT YOU WON? HAHA!');
+        endMatch(botCol, 'fake-out annihilation');
+      }, 1500);
+    } else {
+      S.fakeWinRunning = false;
+      endMatch(botCol, 'fake-out annihilation');
+    }
+  }, 2700);
+}
+
+function blunderPostPlayerMove(mv, col){
+  if(S.type!=='bot' || S.bot!=='blunder' || col!==colorOf(1) || S.noPowers) return false;
+  const botCol = colorOf(2);
+  const p = S.board[mv.tr][mv.tc];
+  // If player blundered/sacrificed a non-king piece onto an attacked square -> convert into bot pawn
+  if(p && p.c===col && p.t!=='K' && attacked(S.board, mv.tr, mv.tc, botCol)){
+    S.board[mv.tr][mv.tc] = {t:'P', c:botCol, m:true, kills:0};
+    S.fx = [{r:mv.tr, c:mv.tc, k:'boom'}];
+    S.log.push(`The King of Blunder stole your ${NAME[p.t]} at ${sqName(mv.tr,mv.tc)} and turned it into his pawn!`);
+    say('bad');
+    return true;
+  }
+  return false;
+}
+
+function drunkMagnusPostBotMove(botCol){
+  if(S.type!=='bot' || S.bot!=='drunk' || S.noPowers) return;
+  // 1. Shuffle two non-king bot pieces
+  const botPcs = [];
+  for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+    const p = S.board[r][c];
+    if(p && p.c===botCol && p.t!=='K' && !p.isCoin) botPcs.push({r,c});
+  }
+  if(botPcs.length>=2){
+    const i = Math.floor(Math.random()*botPcs.length);
+    let j = Math.floor(Math.random()*botPcs.length);
+    if(i===j) j = (j+1)%botPcs.length;
+    const a=botPcs[i], b=botPcs[j];
+    const tmp = S.board[a.r][a.c];
+    S.board[a.r][a.c] = S.board[b.r][b.c];
+    S.board[b.r][b.c] = tmp;
+  }
+  // 2. Ensure a Coin Piece exists occasionally
+  const hasCoin = S.board.some(row => row.some(p => p && p.isCoin));
+  if(!hasCoin && S.botTurns>=2){
+    const empty = [];
+    for(let r=2;r<6;r++) for(let c=0;c<8;c++) if(!S.board[r][c]) empty.push({r,c});
+    if(empty.length){
+      const sp = empty[Math.floor(Math.random()*empty.length)];
+      S.board[sp.r][sp.c] = {t:'P', c:botCol, m:true, isCoin:true};
+      S.log.push(`Drunk Magnus dropped a golden Coin Piece on ${sqName(sp.r,sp.c)}!`);
+    }
+  }
+  // 3. Make a player piece drunk for 2 turns
+  if(S.botTurns%3===0){
+    const pp = [];
+    for(let r=0;r<8;r++) for(let c=0;c<8;c++){
+      const p = S.board[r][c];
+      if(p && p.c===other(botCol) && p.t!=='K' && !p.drunkTurns) pp.push({r,c});
+    }
+    if(pp.length){
+      const t = pp[Math.floor(Math.random()*pp.length)];
+      S.board[t.r][t.c].drunkTurns = 2;
+      S.log.push(`Drunk Magnus made your ${NAME[S.board[t.r][t.c].t]} at ${sqName(t.r,t.c)} drunk for 2 turns!`);
+    }
+  }
+  say(Math.random()<0.45 ? 'joke' : 'ok');
+}
+
 function render(){
   renderBoard(); renderPanel();
   if(S.fx.length){
@@ -1155,9 +1339,16 @@ function renderBoard(){
     if(c===0) inner += `<span class="coord k">${8-r}</span>`;
     if(r===7) inner += `<span class="coord f">${'abcdefgh'[c]}</span>`;
     if(p){
-      const up = p.c!=='n' && UPG[upOf(p.c)] && UPG[upOf(p.c)].type===p.t ? '<span class="up">✦</span>' : '';
-      const g67 = p.t==='K' && S.guards67 && S.guards67[p.c] ? '<span class="guard67">67</span>' : '';
-      inner += `<span class="pc ${p.c}">${pieceSVG(p.t,p.c)}${up}${g67}</span>`;
+      if(p.isCoin){
+        inner += `<span class="pc ${p.c}"><span class="coin-piece">$</span></span>`;
+      } else {
+        const up = p.c!=='n' && UPG[upOf(p.c)] && UPG[upOf(p.c)].type===p.t ? '<span class="up">✦</span>' : '';
+        const g67 = p.t==='K' && S.guards67 && S.guards67[p.c] ? '<span class="guard67">67</span>' : '';
+        const hBadge = p.hearts && p.hearts>0 ? `<span class="heart-badge">❤${p.hearts}</span>` : '';
+        const kBadge = p.t==='P' && p.kills ? `<span class="kill-badge">${p.kills}/3</span>` : '';
+        const dCls = p.drunkTurns && p.drunkTurns>0 ? ' drunk-pc' : '';
+        inner += `<span class="pc ${p.c}${dCls}">${pieceSVG(p.t,p.c)}${up}${g67}${hBadge}${kBadge}</span>`;
+      }
     }
     html += `<div class="${cls.join(' ')}" data-r="${r}" data-c="${c}">${inner}</div>`;
   }
